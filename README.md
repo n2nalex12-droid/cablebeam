@@ -19,9 +19,9 @@ Cross-platform (**Windows & Linux**) high-speed direct PC-to-PC transfer tool bu
 ---
 
 ## Prebuilt Binaries
-Download ready-to-run executables from **[GitHub Releases](https://github.com/n2nalex12-droid/cablebeam/releases)** (or build locally into `dist/`):
-- Linux (`x86_64`): `cablebeam-linux-x86_64`
-- Windows (`x86_64`): `cablebeam-windows-x86_64.exe`
+Ready-to-run executables are included in [`dist/`](dist/):
+- **Linux (`x86_64`)**: [`dist/cablebeam-linux-x86_64`](dist/cablebeam-linux-x86_64)
+- **Windows (`x86_64`)**: [`dist/cablebeam-windows-x86_64.exe`](dist/cablebeam-windows-x86_64.exe)
 
 ---
 
