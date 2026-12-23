@@ -1,0 +1,70 @@
+name: Publish Release Binaries
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to create or update (e.g. v0.1.0)"
+        required: true
+        default: "v0.1.0"
+        type: string
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  publish-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify prebuilt binaries and compute checksums
+        id: meta
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          if [ ! -f dist/cablebeam-linux-x86_64 ] || [ ! -f dist/cablebeam-windows-x86_64.exe ]; then
+            echo "Missing prebuilt binaries in dist/"
+            exit 1
+          fi
+          sha256sum dist/cablebeam-linux-x86_64 dist/cablebeam-windows-x86_64.exe > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release and upload binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          NOTES="$(cat <<EOF
+          ## CableBeam ${TAG} (Linux & Windows x86_64)
+
+          Cross-platform (Windows & Linux) high-speed direct PC-to-PC transfer system built in Rust for huge files, nested game folders (120–150 GB+ like RDR2), and \`.zip\` archives.
+
+          ### Highlights
+          - **Multi-Transport Auto-Detection**: USB4 / Thunderbolt P2P, Linux USB Gadget (CDC-NCM/RNDIS), USB Host-to-Host Bridges (PL27A1/PL25A1 via \`nusb\`), Direct Ethernet & LAN fallback.
+          - **Exact-Chunk Resume + BLAKE3**: 4 MiB verified chunks with \`.cablebeam\` staging bitmaps so interrupted transfers resume cleanly.
+          - **Adaptive Zstd**: Smart entropy sampling automatically skips already-compressed packs (\`.rpf\`, \`.zip\`, \`.pak\`).
+          - **Offline Embedded Web UI + CLI**: Single self-contained binary with zero external dependencies.
+
+          ### SHA-256 Checksums
+          \`\`\`text
+          $(cat SHA256SUMS.txt)
+          \`\`\`
+          EOF
+          )"
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release edit "${TAG}" --title "CableBeam ${TAG} (Linux & Windows x86_64)" --notes "${NOTES}"
+            gh release upload "${TAG}" dist/cablebeam-linux-x86_64 dist/cablebeam-windows-x86_64.exe SHA256SUMS.txt --clobber
+          else
+            gh release create "${TAG}" \
+              --title "CableBeam ${TAG} (Linux & Windows x86_64)" \
+              --notes "${NOTES}" \
+              dist/cablebeam-linux-x86_64 \
+              dist/cablebeam-windows-x86_64.exe \
+              SHA256SUMS.txt
+          fi
