@@ -33,9 +33,10 @@ The exact same dashboard is embedded inside both Windows (`cablebeam-windows-x86
 ---
 
 ## Prebuilt Binaries
-Ready-to-run executables are included in [`dist/`](dist/):
-- **Linux (`x86_64`)**: [`dist/cablebeam-linux-x86_64`](dist/cablebeam-linux-x86_64)
-- **Windows (`x86_64`)**: [`dist/cablebeam-windows-x86_64.exe`](dist/cablebeam-windows-x86_64.exe)
+Download directly from **[GitHub Releases (`v0.1.0`)](https://github.com/n2nalex12-droid/cablebeam/releases/tag/v0.1.0)** (also mirrored in [`dist/`](dist/)):
+- **Linux (`x86_64`)**: [cablebeam-linux-x86_64](https://github.com/n2nalex12-droid/cablebeam/releases/download/v0.1.0/cablebeam-linux-x86_64)
+- **Windows (`x86_64`)**: [cablebeam-windows-x86_64.exe](https://github.com/n2nalex12-droid/cablebeam/releases/download/v0.1.0/cablebeam-windows-x86_64.exe)
+- **Checksums**: [SHA256SUMS.txt](https://github.com/n2nalex12-droid/cablebeam/releases/download/v0.1.0/SHA256SUMS.txt)
 
 ---
 
