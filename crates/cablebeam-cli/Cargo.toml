@@ -1,0 +1,27 @@
+[package]
+name = "cablebeam-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "cablebeam"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+cablebeam-core = { path = "../cablebeam-core" }
+cablebeam-transport = { path = "../cablebeam-transport" }
+cablebeam-usb = { path = "../cablebeam-usb" }
+chrono.workspace = true
+clap.workspace = true
+futures-util.workspace = true
+open.workspace = true
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tower-http = { version = "0.6", features = ["cors"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true

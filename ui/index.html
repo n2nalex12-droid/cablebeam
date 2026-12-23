@@ -1,0 +1,582 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CableBeam — High-Speed Direct Cable &amp; LAN Transfer</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28'%3E%3Crect x='2' y='2' width='24' height='24' rx='6' fill='%230b0f17' stroke='%2300d4ff' stroke-width='2'/%3E%3Cpath d='M15.8 5.5L8.5 15h5.2l-1.5 7.5 7.3-9.5h-5.2l1.5-7.5z' fill='%2310b981'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header Bar -->
+    <header class="header-bar">
+      <div class="header-left">
+        <div class="brand" title="CableBeam Direct Transfer Engine">
+          <span class="brand-icon" aria-hidden="true">
+            <svg viewBox="0 0 28 28" width="24" height="24" fill="none">
+              <rect x="2" y="2" width="24" height="24" rx="6" fill="url(#cbGrad)" fill-opacity="0.16" stroke="url(#cbGrad)" stroke-width="1.6"/>
+              <path d="M15.8 5.5L8.5 15h5.2l-1.5 7.5 7.3-9.5h-5.2l1.5-7.5z" fill="url(#cbGrad)"/>
+              <defs>
+                <linearGradient id="cbGrad" x1="4" y1="4" x2="24" y2="24" gradientUnits="userSpaceOnUse">
+                  <stop stop-color="#00d4ff"/>
+                  <stop offset="1" stop-color="#10b981"/>
+                </linearGradient>
+              </defs>
+            </svg>
+          </span>
+          <span class="brand-text">
+            <strong>CableBeam</strong>
+            <span class="version-tag" id="appVersion">v0.1</span>
+          </span>
+        </div>
+
+        <div class="device-pill" id="devicePill" title="Local Host">
+          <span class="device-dot"></span>
+          <span class="device-name" id="localDeviceName">Detecting host...</span>
+          <span class="os-badge" id="localOsBadge">--</span>
+        </div>
+      </div>
+
+      <div class="header-center">
+        <nav class="nav-tabs" role="tablist" aria-label="Main Views">
+          <button class="nav-tab is-active" data-tab="send" role="tab" aria-selected="true">
+            <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path d="M10 14V4m0 0L6 8m4-4l4 4" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M4 14v2a1 1 0 001 1h10a1 1 0 001-1v-2" stroke-linecap="round"/>
+            </svg>
+            <span>Send</span>
+          </button>
+          <button class="nav-tab" data-tab="receive" role="tab" aria-selected="false">
+            <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path d="M10 4v10m0 0l-4-4m4 4l4-4" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M4 14v2a1 1 0 001 1h10a1 1 0 001-1v-2" stroke-linecap="round"/>
+            </svg>
+            <span>Receive</span>
+            <span class="nav-dot hidden" id="navReceiveDot" title="Listening"></span>
+          </button>
+          <button class="nav-tab" data-tab="transfers" role="tab" aria-selected="false">
+            <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path d="M3 12l3.5-4.5 3.5 3 3.5-5L17 9" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M3 16h14" stroke-linecap="round"/>
+            </svg>
+            <span>Telemetry</span>
+            <span class="nav-count hidden" id="navTransferCount">0</span>
+          </button>
+          <button class="nav-tab" data-tab="doctor" role="tab" aria-selected="false">
+            <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path d="M8 3v3m4-3v3M6 6h8v3a4 4 0 01-4 4 4 4 0 01-4-4V6z" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M10 13v4" stroke-linecap="round"/>
+            </svg>
+            <span>Cable Doctor</span>
+          </button>
+        </nav>
+      </div>
+
+      <div class="header-right">
+        <button class="readiness-pill status-unknown" id="readinessPill" title="View Cable & Port Diagnostics">
+          <span class="status-led"></span>
+          <span id="readinessText">Scanning Links...</span>
+        </button>
+
+        <div class="ws-pill" id="wsPill" title="Telemetry stream status">
+          <span class="ws-dot"></span>
+          <span id="wsLabel">Connecting</span>
+        </div>
+
+        <button class="icon-btn" id="btnRefreshAll" title="Refresh hardware, peers &amp; transfers" aria-label="Refresh">
+          <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8">
+            <path d="M16.5 10a6.5 6.5 0 11-1.9-4.6M16.5 3.5v3.2h-3.2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+
+        <button class="icon-btn" id="btnThemeToggle" title="Toggle contrast theme" aria-label="Toggle theme">
+          <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8">
+            <circle cx="10" cy="10" r="3.5"/>
+            <path d="M10 2.5v1.5M10 16v1.5M2.5 10H4M16 10h1.5M4.7 4.7l1.1 1.1M14.2 14.2l1.1 1.1M15.3 4.7l-1.1 1.1M5.8 14.2l-1.1 1.1" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Compact Active Transfer Banner (visible on non-telemetry tabs when a transfer is active) -->
+    <div class="active-strip hidden" id="activeStrip">
+      <div class="active-strip-info">
+        <span class="state-pill state-transferring" id="stripState">Transferring</span>
+        <strong id="stripTitle">--</strong>
+        <span class="mono muted" id="stripStats">0 MB/s</span>
+      </div>
+      <div class="active-strip-progress">
+        <div class="progress-track">
+          <div class="progress-fill is-active" id="stripBar" style="width:0%"></div>
+        </div>
+        <span class="mono" id="stripPct">0%</span>
+        <button class="btn btn-xs btn-ghost" id="stripOpenBtn">Inspect</button>
+      </div>
+    </div>
+
+    <!-- Main Workspace -->
+    <main class="main-content">
+      <!-- ==================== SEND PANEL ==================== -->
+      <section class="tab-panel is-active" id="panel-send" role="tabpanel">
+        <div class="grid-two-col">
+          <!-- Left: Payload Selection -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">1. Select Payload</h2>
+                <p class="card-subtitle">Stream multi-100 GB folders, archives (.zip), or individual files directly from disk with zero browser buffering.</p>
+              </div>
+              <button class="btn btn-secondary btn-sm" id="btnBrowseSend">
+                <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8">
+                  <path d="M3 5a1.5 1.5 0 011.5-1.5h3.4l1.5 1.8H15.5A1.5 1.5 0 0117 6.8v7.7a1.5 1.5 0 01-1.5 1.5h-11A1.5 1.5 0 013 14.5V5z"/>
+                </svg>
+                Browse Local Path
+              </button>
+            </div>
+
+            <div class="dropzone" id="sendDropzone" tabindex="0">
+              <div class="dropzone-icon" aria-hidden="true">
+                <svg viewBox="0 0 40 40" width="38" height="38" fill="none" stroke="currentColor" stroke-width="1.6">
+                  <rect x="5" y="9" width="30" height="24" rx="4"/>
+                  <path d="M5 15h30M20 19v10m0-10l-4 4m4-4l4 4" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </div>
+              <div class="dropzone-title">Drop files / folders here, or use Local Path Browser</div>
+              <div class="dropzone-hint">Supports nested directories (e.g. 150 GB game installs), <code>.zip</code>, and multi-file queues.</div>
+              <div class="dropzone-actions">
+                <button type="button" class="btn btn-primary btn-sm" id="btnDropzoneBrowse">Browse Files / Folders / .zip</button>
+              </div>
+            </div>
+
+            <!-- Direct Path Quick-Add -->
+            <div class="inline-input-row">
+              <input
+                type="text"
+                class="input mono"
+                id="manualPathInput"
+                placeholder="Paste absolute path (e.g. /mnt/nvme/Games/RDR2 or D:\Games\RDR2)"
+                autocomplete="off"
+              />
+              <button type="button" class="btn btn-secondary" id="btnAddManualPath">Add Path</button>
+            </div>
+
+            <!-- Queued Paths List -->
+            <div class="queue-header">
+              <span class="label-caps">Send Queue (<span id="sendQueueCount">0</span>)</span>
+              <button type="button" class="btn btn-xs btn-ghost hidden" id="btnClearQueue">Clear All</button>
+            </div>
+            <div class="queue-list" id="sendQueueList">
+              <div class="empty-state compact">
+                No paths queued yet. Use <strong>Browse Local Path</strong> for zero-copy disk streaming.
+              </div>
+            </div>
+          </div>
+
+          <!-- Right: Peer Radar & Transfer Options -->
+          <div class="stack-col">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">2. Target Peer (Peer Radar)</h2>
+                  <p class="card-subtitle">Auto-discovered peers ranked by physical link speed, or enter manual target.</p>
+                </div>
+                <button type="button" class="btn btn-secondary btn-sm" id="btnRefreshPeers">
+                  <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8">
+                    <path d="M16.5 10a6.5 6.5 0 11-1.9-4.6M16.5 3.5v3.2h-3.2" stroke-linecap="round" stroke-linejoin="round"/>
+                  </svg>
+                  Scan Peers
+                </button>
+              </div>
+
+              <div class="peer-list" id="peerList">
+                <div class="empty-state compact">Scanning for peers on USB4, USB Bridge, and LAN...</div>
+              </div>
+
+              <div class="form-group mt-12">
+                <label class="field-label" for="manualTargetInput">Target Address (<code>IP:Port</code> or <code>usb://VID:PID</code>)</label>
+                <input
+                  type="text"
+                  class="input mono"
+                  id="manualTargetInput"
+                  placeholder="169.254.10.2:47820 or usb://067b:27a1"
+                  autocomplete="off"
+                />
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">3. Security &amp; Stream Tuning</h2>
+                  <p class="card-subtitle">End-to-end HMAC-BLAKE3 PIN pairing and parallel chunk pipeline.</p>
+                </div>
+              </div>
+
+              <div class="form-grid-3">
+                <div class="form-group">
+                  <label class="field-label" for="sendPinInput">6-Digit Pairing PIN</label>
+                  <input
+                    type="text"
+                    class="input mono pin-input"
+                    id="sendPinInput"
+                    maxlength="6"
+                    inputmode="numeric"
+                    pattern="[0-9]{6}"
+                    placeholder="482910"
+                    autocomplete="off"
+                  />
+                </div>
+
+                <div class="form-group">
+                  <label class="field-label" for="sendStreamsSelect">Parallel Streams</label>
+                  <select class="input" id="sendStreamsSelect">
+                    <option value="1">1 stream (USB Bridge / Safe)</option>
+                    <option value="2">2 streams</option>
+                    <option value="4" selected>4 streams (Recommended)</option>
+                    <option value="8">8 streams (USB4 / NVMe)</option>
+                  </select>
+                </div>
+
+                <div class="form-group">
+                  <label class="field-label" for="sendCompressionSelect">Zstd Compression</label>
+                  <select class="input" id="sendCompressionSelect">
+                    <option value="auto" selected>Auto (Smart Skip .rpf/.zip)</option>
+                    <option value="off">Off (Max NVMe Raw Speed)</option>
+                    <option value="force">Force (All Chunks)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="form-alert hidden" id="sendFormAlert"></div>
+
+              <div class="card-footer">
+                <div class="muted small">
+                  Chunks are hashed with <strong>BLAKE3</strong> and auto-resume on reconnect.
+                </div>
+                <button type="button" class="btn btn-primary btn-lg" id="btnStartSend">
+                  <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M11.5 2.5L5 11.5h5l-1 6 6.5-9h-5l1-6z" stroke-linejoin="round"/>
+                  </svg>
+                  Start Transfer
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== RECEIVE PANEL ==================== -->
+      <section class="tab-panel" id="panel-receive" role="tabpanel">
+        <div class="grid-two-col">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Receive Listener Configuration</h2>
+                <p class="card-subtitle">Configure where incoming files and folders are written and share your 6-digit PIN with the sender.</p>
+              </div>
+              <span class="state-pill state-idle" id="receiveStatusBadge">Stopped</span>
+            </div>
+
+            <div class="form-group">
+              <label class="field-label" for="receiveDestInput">Destination Folder</label>
+              <div class="inline-input-row">
+                <input
+                  type="text"
+                  class="input mono"
+                  id="receiveDestInput"
+                  placeholder="/home/user/Downloads/CableBeam"
+                  autocomplete="off"
+                />
+                <button type="button" class="btn btn-secondary" id="btnBrowseReceive">Browse Folder</button>
+              </div>
+            </div>
+
+            <div class="form-grid-2">
+              <div class="form-group">
+                <label class="field-label" for="receivePinInput">6-Digit Pairing PIN</label>
+                <div class="inline-input-row">
+                  <input
+                    type="text"
+                    class="input mono pin-input"
+                    id="receivePinInput"
+                    maxlength="6"
+                    inputmode="numeric"
+                    placeholder="000000"
+                    autocomplete="off"
+                  />
+                  <button type="button" class="btn btn-secondary btn-sm" id="btnGenPin" title="Generate new 6-digit PIN">Random</button>
+                  <button type="button" class="btn btn-ghost btn-sm" id="btnCopyPin" title="Copy PIN">Copy</button>
+                </div>
+              </div>
+
+              <div class="form-group">
+                <label class="field-label" for="receivePortInput">Listen TCP Port</label>
+                <input
+                  type="number"
+                  class="input mono"
+                  id="receivePortInput"
+                  min="1024"
+                  max="65535"
+                  value="47820"
+                />
+              </div>
+            </div>
+
+            <div class="form-alert hidden" id="receiveFormAlert"></div>
+
+            <div class="card-footer">
+              <div class="muted small">
+                Resumable bitmaps are verified on disk so interrupted transfers continue seamlessly.
+              </div>
+              <button type="button" class="btn btn-emerald btn-lg" id="btnToggleReceive">
+                Start Listening
+              </button>
+            </div>
+          </div>
+
+          <div class="stack-col">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Reachable Endpoints &amp; Pairing Card</h2>
+                  <p class="card-subtitle">Give one of these endpoints and your 6-digit PIN to the sending device.</p>
+                </div>
+              </div>
+
+              <div class="pairing-hero">
+                <div class="pairing-pin-box">
+                  <span class="label-caps">Active PIN</span>
+                  <div class="pairing-pin-code mono" id="pairingPinDisplay">------</div>
+                </div>
+                <div class="pairing-state-box">
+                  <span class="label-caps">Listener Status</span>
+                  <div class="mono" id="pairingListenEndpoint">Not listening</div>
+                </div>
+              </div>
+
+              <div class="endpoint-list" id="receiveEndpointsList">
+                <div class="empty-state compact">Loading local interfaces...</div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Active Incoming Transfer</h2>
+                  <p class="card-subtitle">Live status of the current incoming stream.</p>
+                </div>
+              </div>
+              <div id="incomingTransferSlot">
+                <div class="empty-state compact">Waiting for an incoming sender connection...</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== LIVE TELEMETRY & TRANSFERS PANEL ==================== -->
+      <section class="tab-panel" id="panel-transfers" role="tabpanel">
+        <div class="panel-toolbar">
+          <div>
+            <h2 class="card-title">Live Telemetry &amp; Transfers</h2>
+            <p class="card-subtitle">Real-time throughput sparkline, BLAKE3 verification, resume savings, and active jobs.</p>
+          </div>
+          <div class="toolbar-actions">
+            <span class="mono muted small" id="telemetryLastUpdated">Waiting for stream...</span>
+          </div>
+        </div>
+
+        <div class="transfers-grid" id="transfersContainer">
+          <div class="card empty-state">
+            No active or recent transfers yet. Start a transfer in the <strong>Send</strong> tab or open a listener in <strong>Receive</strong>.
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== CABLE & PORT DOCTOR TAB ==================== -->
+      <section class="tab-panel" id="panel-doctor" role="tabpanel">
+        <div class="doctor-banner status-unknown" id="doctorBanner">
+          <div class="doctor-banner-main">
+            <div class="doctor-banner-badge" id="doctorReadinessBadge">Scanning</div>
+            <div>
+              <h2 class="doctor-banner-title" id="doctorBannerTitle">Inspecting USB4, Bridges, UDC &amp; Network Interfaces...</h2>
+              <p class="doctor-banner-sub" id="doctorBannerSub">Running cross-platform hardware capability check.</p>
+            </div>
+          </div>
+          <div class="doctor-banner-actions">
+            <div class="speed-cap-box">
+              <span class="label-caps">Max Link Capability</span>
+              <strong class="mono" id="doctorMaxSpeed">--</strong>
+            </div>
+            <button type="button" class="btn btn-secondary" id="btnRerunDoctor">Re-run Doctor</button>
+          </div>
+        </div>
+
+        <!-- Honest Recommendations -->
+        <div class="card mt-16">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Honest Hardware &amp; Link Recommendations</h2>
+              <p class="card-subtitle">Physical link reality check — passive USB-A/C host-to-host cables cannot link two USB hosts without USB4 P2P, UDC Gadget mode, or a USB Bridge chip.</p>
+            </div>
+          </div>
+          <ul class="rec-list" id="doctorRecommendations">
+            <li class="muted">Running diagnostics...</li>
+          </ul>
+        </div>
+
+        <!-- Hardware Tables -->
+        <div class="grid-two-col mt-16">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">USB4 / Thunderbolt Domains</h2>
+                <p class="card-subtitle">P2P XDomain host-to-host controllers (10–40 Gbps).</p>
+              </div>
+              <span class="count-pill" id="tbCount">0</span>
+            </div>
+            <div id="doctorThunderboltList" class="diag-list"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">USB Host-to-Host Bridges &amp; Gadgets</h2>
+                <p class="card-subtitle">PL27A1 / PL25A1 / GL620A bridge cables and Linux UDC controllers.</p>
+              </div>
+              <span class="count-pill" id="bridgeCount">0</span>
+            </div>
+            <div id="doctorBridgesList" class="diag-list"></div>
+          </div>
+        </div>
+
+        <div class="grid-two-col mt-16">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Network Interfaces &amp; Link Classification</h2>
+                <p class="card-subtitle">Sorted by CableBeam transport priority.</p>
+              </div>
+              <span class="count-pill" id="netCount">0</span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Interface</th>
+                    <th>IP / Prefix</th>
+                    <th>Link Class</th>
+                    <th>Speed</th>
+                    <th>State</th>
+                  </tr>
+                </thead>
+                <tbody id="doctorNetTable"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Detected USB Devices</h2>
+                <p class="card-subtitle">Enumerated via <code>nusb</code> across all host controllers.</p>
+              </div>
+              <span class="count-pill" id="usbCount">0</span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>VID:PID</th>
+                    <th>Device</th>
+                    <th>Category</th>
+                    <th>Speed</th>
+                  </tr>
+                </thead>
+                <tbody id="doctorUsbTable"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- Copyable OS Setup Snippets -->
+        <div class="card mt-16">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">OS Setup Snippets (udev, USB Gadget &amp; Windows Firewall)</h2>
+              <p class="card-subtitle">Copyable one-liners for non-root USB bridge access, Linux USB-C CDC-NCM gadget mode, and Windows firewall rules.</p>
+            </div>
+          </div>
+          <div class="snippets-grid" id="setupSnippetsGrid">
+            <div class="empty-state compact">Loading OS setup commands...</div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- ==================== SERVER-SIDE FILE / FOLDER BROWSER MODAL ==================== -->
+  <div class="modal-backdrop hidden" id="fsModal" role="dialog" aria-modal="true" aria-labelledby="fsModalTitle">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <div>
+          <h3 class="modal-title" id="fsModalTitle">Browse Local Filesystem</h3>
+          <p class="modal-subtitle" id="fsModalSubtitle">Select files, folders, or .zip archives directly on the host machine.</p>
+        </div>
+        <button type="button" class="icon-btn" id="fsCloseBtn" aria-label="Close modal">
+          <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M5 5l10 10M15 5L5 15" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="modal-toolbar">
+        <button type="button" class="btn btn-secondary btn-sm" id="fsUpBtn" title="Go to parent directory">
+          <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M10 15V5m0 0l-4 4m4-4l4 4" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          Up
+        </button>
+        <input type="text" class="input mono" id="fsPathInput" placeholder="/path/to/browse" autocomplete="off" />
+        <button type="button" class="btn btn-secondary btn-sm" id="fsGoBtn">Go</button>
+      </div>
+
+      <div class="fs-roots-bar" id="fsRootsBar"></div>
+
+      <div class="fs-filter-row">
+        <input type="text" class="input" id="fsFilterInput" placeholder="Filter current directory..." autocomplete="off" />
+        <span class="mono muted small" id="fsSelectedCount">0 selected</span>
+      </div>
+
+      <div class="fs-list-wrap">
+        <table class="data-table fs-table">
+          <thead>
+            <tr>
+              <th style="width:36px"></th>
+              <th>Name</th>
+              <th style="width:110px">Type</th>
+              <th style="width:100px">Size</th>
+            </tr>
+          </thead>
+          <tbody id="fsTableBody"></tbody>
+        </table>
+      </div>
+
+      <div class="modal-footer">
+        <div class="muted small mono truncate" id="fsCurrentPathLabel">--</div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" id="fsCancelBtn">Cancel</button>
+          <button type="button" class="btn btn-secondary hidden" id="fsUseCurrentFolderBtn">Use This Folder</button>
+          <button type="button" class="btn btn-primary" id="fsConfirmBtn">Add Selected</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div class="toast-stack" id="toastStack" aria-live="polite"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
