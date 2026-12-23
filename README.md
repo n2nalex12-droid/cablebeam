@@ -18,6 +18,20 @@ Cross-platform (**Windows & Linux**) high-speed direct PC-to-PC transfer tool bu
 
 ---
 
+## Screenshots (Real Offline Web UI)
+
+The exact same dashboard is embedded inside both Windows (`cablebeam-windows-x86_64.exe`) and Linux (`cablebeam-linux-x86_64`) binaries (Windows shows the `WINDOWS` badge and `D:\...` paths).
+
+| Send Tab | Folder Browser Modal |
+| :---: | :---: |
+| ![CableBeam Send Tab](docs/screenshots/send-tab.png) | ![CableBeam Folder Browser Modal](docs/screenshots/folder-browser.png) |
+
+| Receive Tab (Listening) | Cable Doctor Tab |
+| :---: | :---: |
+| ![CableBeam Receive Tab](docs/screenshots/receive-tab.png) | ![CableBeam Cable Doctor Tab](docs/screenshots/cable-doctor.png) |
+
+---
+
 ## Prebuilt Binaries
 Ready-to-run executables are included in [`dist/`](dist/):
 - **Linux (`x86_64`)**: [`dist/cablebeam-linux-x86_64`](dist/cablebeam-linux-x86_64)
