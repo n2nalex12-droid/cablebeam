@@ -12,14 +12,21 @@ use cablebeam_core::{
 };
 use cablebeam_transport::{
     discovery::{DiscoveryConfig, DiscoveryService, DEFAULT_DISCOVERY_PORT, DEFAULT_TRANSFER_PORT},
+    estimate_link_for_peer,
     net::{
-        receive_over_usb_bridge, send_over_tcp_with_cancel, send_over_usb_bridge, ReceiveEvent,
-        ReceiveServer,
+        receive_over_usb_bridge, send_over_links_with_cancel, send_over_usb_bridge,
+        ReceiveEvent, ReceiveServer,
     },
+    PeerLink,
 };
 use cablebeam_usb::{
+    device_mode::{
+        device_mode_status, start_device_mode, stop_device_mode, GadgetStatus,
+    },
     doctor::{run_doctor, DoctorReport, LinkKind, ReadinessStatus},
-    gadget_linux::{generate_gadget_script_for_udc, generate_udev_rules, GadgetMode},
+    gadget_linux::{
+        generate_gadget_script_for_udc, generate_udev_rules, list_udc_controllers, GadgetMode,
+    },
 };
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use rand::Rng;
@@ -52,6 +59,8 @@ pub enum Commands {
     SetupUdev,
     /// Print Linux configfs USB-C CDC-NCM / RNDIS gadget setup script
     SetupGadget(SetupGadgetArgs),
+    /// Make this PC act as a USB device (like a phone) on a plain USB-C cable
+    DeviceMode(DeviceModeArgs),
 }
 
 #[derive(Debug, Clone, Args)]
@@ -107,7 +116,9 @@ pub struct SendArgs {
     /// One or more files, folders, or .zip paths to transfer
     #[arg(required = true)]
     pub paths: Vec<PathBuf>,
-    /// Target peer: IP:PORT, IP, usb://auto, or usb://VID:PID (hex)
+    /// Target peer: IP, IP:PORT, host:PORT, usb://auto, usb://VID:PID (hex).
+    /// Use commas for several links to the same peer, e.g.
+    /// "169.254.10.2,169.254.20.2,192.168.1.5:47820"
     #[arg(long = "to", value_name = "TARGET")]
     pub to: String,
     /// 6-digit pairing PIN (prompts interactively if omitted)
@@ -147,6 +158,33 @@ pub struct ReceiveArgs {
     /// Optional usb://VID:PID or VID:PID filter when using --usb
     #[arg(long)]
     pub usb_target: Option<String>,
+    /// Start USB device mode first (Linux PC with a USB device port): this PC
+    /// shows itself to the other PC as a USB network adapter, like a phone
+    #[arg(long)]
+    pub device_mode: bool,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum CliDeviceAction {
+    Start,
+    Stop,
+    Status,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct DeviceModeArgs {
+    /// What to do: start, stop, or show status
+    #[arg(long, value_enum, default_value_t = CliDeviceAction::Status)]
+    pub action: CliDeviceAction,
+    /// USB Ethernet mode: ncm (Windows 10/11, Linux, macOS) or rndis (older Windows)
+    #[arg(long, value_enum, default_value_t = CliGadgetMode::Ncm)]
+    pub mode: CliGadgetMode,
+    /// USB device controller name (defaults to the first one found)
+    #[arg(long)]
+    pub udc: Option<String>,
+    /// Fixed IPv4 address for the gadget interface (defaults to 169.254.x.y)
+    #[arg(long)]
+    pub ip: Option<Ipv4Addr>,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -221,6 +259,28 @@ pub fn parse_target(raw: &str) -> Result<ParsedTarget> {
         trimmed.to_string(),
         DEFAULT_TRANSFER_PORT,
     ))
+}
+
+/// Parse one or more comma-separated targets. A raw `usb://` target cannot be
+/// mixed with network targets in the same send.
+pub fn parse_targets(raw: &str) -> Result<Vec<ParsedTarget>> {
+    let parts: Vec<&str> = raw
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parts.is_empty() {
+        bail!("target cannot be empty");
+    }
+    let mut targets = Vec::with_capacity(parts.len());
+    for part in parts {
+        targets.push(parse_target(part)?);
+    }
+    let has_usb = targets.iter().any(|t| matches!(t, ParsedTarget::Usb { .. }));
+    if has_usb && targets.len() > 1 {
+        bail!("usb:// target cannot be combined with network targets; send over USB bridge alone");
+    }
+    Ok(targets)
 }
 
 pub fn parse_vid_pid(raw: &str) -> Result<(u16, u16)> {
@@ -389,7 +449,7 @@ pub async fn run_send(args: SendArgs) -> Result<()> {
     };
 
     let device_name = default_device_name();
-    let parsed = parse_target(&args.to)?;
+    let targets = parse_targets(&args.to)?;
 
     let (prog_tx, mut prog_rx) = watch::channel::<Option<TransferProgress>>(None);
     let printer = tokio::spawn(async move {
@@ -407,51 +467,69 @@ pub async fn run_send(args: SendArgs) -> Result<()> {
         }
     });
 
-    let result = match parsed {
-        ParsedTarget::Usb { vid, pid } => {
-            println!("Connecting to USB Host-to-Host bridge...");
-            send_over_usb_bridge(
-                vid,
-                pid,
-                &args.paths,
-                &pin,
-                &device_name,
-                config,
-                Some(prog_tx),
-            )
+    let result = if let Some(ParsedTarget::Usb { vid, pid }) = targets.first() {
+        println!("Connecting to USB Host-to-Host bridge...");
+        send_over_usb_bridge(
+            *vid,
+            *pid,
+            &args.paths,
+            &pin,
+            &device_name,
+            config,
+            Some(prog_tx),
+        )
+        .await
+    } else {
+        let local_links = tokio::task::spawn_blocking(run_doctor)
             .await
+            .map(|r| r.network_links)
+            .unwrap_or_default();
+        let mut links = Vec::new();
+        for target in &targets {
+            match target {
+                ParsedTarget::Tcp(addr) => {
+                    let est = estimate_link_for_peer(addr.ip(), &local_links);
+                    links.push(PeerLink::new(*addr, est.speed_mbps, est.label));
+                }
+                ParsedTarget::HostPort(host, port) => {
+                    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), *port))
+                        .await
+                        .with_context(|| format!("failed to resolve '{host}:{port}'"))?
+                        .collect();
+                    if addrs.is_empty() {
+                        bail!("no IP addresses resolved for '{host}:{port}'");
+                    }
+                    for addr in addrs {
+                        let est = estimate_link_for_peer(addr.ip(), &local_links);
+                        links.push(PeerLink::new(addr, est.speed_mbps, est.label));
+                    }
+                }
+                ParsedTarget::Usb { .. } => unreachable!("usb target handled above"),
+            }
         }
-        ParsedTarget::Tcp(addr) => {
-            println!("Sending to {addr} (TLS 1.3, {} streams)...", config.max_streams);
-            send_over_tcp_with_cancel(
-                addr,
-                &args.paths,
-                &pin,
-                &device_name,
-                config,
-                Some(prog_tx),
-                Some(cancel_rx),
-            )
-            .await
+        println!(
+            "Sending over {} link(s) at once (TLS 1.3, {} streams total):",
+            links.len(),
+            config.max_streams
+        );
+        for link in &links {
+            println!(
+                "  - {}  [{} Mbps{}]",
+                link.addr,
+                link.speed_mbps,
+                if link.speed_mbps == 0 { ", unknown speed" } else { "" }
+            );
         }
-        ParsedTarget::HostPort(host, port) => {
-            let addr = tokio::net::lookup_host((host.as_str(), port))
-                .await
-                .with_context(|| format!("failed to resolve '{host}:{port}'"))?
-                .next()
-                .with_context(|| format!("no IP addresses resolved for '{host}:{port}'"))?;
-            println!("Sending to {addr} ({host}:{port}, TLS 1.3)...");
-            send_over_tcp_with_cancel(
-                addr,
-                &args.paths,
-                &pin,
-                &device_name,
-                config,
-                Some(prog_tx),
-                Some(cancel_rx),
-            )
-            .await
-        }
+        send_over_links_with_cancel(
+            &links,
+            &args.paths,
+            &pin,
+            &device_name,
+            config,
+            Some(prog_tx),
+            Some(cancel_rx),
+        )
+        .await
     };
 
     printer.abort();
@@ -486,6 +564,27 @@ pub async fn run_receive(args: ReceiveArgs) -> Result<()> {
 
     let device_name = default_device_name();
     let config = TransferConfig::default();
+
+    let mut device_mode_started = false;
+    if args.device_mode {
+        let report = start_device_mode(None, GadgetMode::CdcNcm, None)
+            .map_err(|err| anyhow::anyhow!("USB device mode failed: {err}"))?;
+        device_mode_started = true;
+        println!(
+            "USB device mode: ON (UDC {}, mode {})",
+            report.udc,
+            gadget_mode_label(report.mode)
+        );
+        match (&report.interface, report.ip) {
+            (Some(iface), Some(ip)) => {
+                println!("  This PC looks like a USB network adapter: {iface} = {ip}/16");
+                println!("  Connect the USB-C cable to the other PC now.");
+            }
+            _ => println!(
+                "  Gadget is bound; connect the USB-C cable so the interface comes up."
+            ),
+        }
+    }
 
     println!("============================================================");
     println!("  CableBeam Receiver Ready");
@@ -600,6 +699,9 @@ pub async fn run_receive(args: ReceiveArgs) -> Result<()> {
         let prog = server.accept_one(|_, _, _, _| Ok(())).await?;
         tokio::time::sleep(Duration::from_millis(80)).await;
         event_logger.abort();
+        if device_mode_started {
+            let _ = stop_device_mode();
+        }
         if prog.state != TransferState::Completed {
             bail!("receive finished in state {:?}", prog.state);
         }
@@ -615,6 +717,9 @@ pub async fn run_receive(args: ReceiveArgs) -> Result<()> {
 
     server.run(|_, _, _, _| Ok(()), shutdown_rx).await?;
     event_logger.abort();
+    if device_mode_started {
+        let _ = stop_device_mode();
+    }
     Ok(())
 }
 
@@ -704,6 +809,89 @@ pub fn run_setup_gadget(args: SetupGadgetArgs) {
     );
 }
 
+fn gadget_mode_label(mode: GadgetMode) -> &'static str {
+    match mode {
+        GadgetMode::CdcNcm => "ncm",
+        GadgetMode::Rndis => "rndis",
+    }
+}
+
+fn print_device_mode_status(status: &GadgetStatus) {
+    let udcs = list_udc_controllers();
+    if status.configured {
+        println!("CableBeam USB device mode: configured");
+        println!(
+            "  Bound UDC:   {}",
+            status.bound_udc.as_deref().unwrap_or("(not bound)")
+        );
+        println!(
+            "  Mode:       {}",
+            status
+                .mode
+                .map(gadget_mode_label)
+                .unwrap_or("(none)")
+        );
+        println!(
+            "  Interface:  {}",
+            status.interface.as_deref().unwrap_or("(not up yet)")
+        );
+    } else {
+        println!("CableBeam USB device mode: off");
+    }
+    if udcs.is_empty() {
+        println!("USB device controllers (UDC): none found");
+        println!("  This PC can only act as a USB host. A plain USB-C cable between two");
+        println!("  host-only PCs cannot carry data. Use USB4/Thunderbolt, a bridge cable,");
+        println!("  USB-to-Ethernet adapters, or Wi-Fi/LAN.");
+    } else {
+        println!("USB device controllers (UDC):");
+        for u in &udcs {
+            println!(
+                "  * {} (state={}, max={})",
+                u.name,
+                u.state.as_deref().unwrap_or("--"),
+                u.max_speed.as_deref().unwrap_or("--")
+            );
+        }
+    }
+}
+
+pub fn run_device_mode_cmd(args: DeviceModeArgs) -> Result<()> {
+    let mode = match args.mode {
+        CliGadgetMode::Ncm => GadgetMode::CdcNcm,
+        CliGadgetMode::Rndis => GadgetMode::Rndis,
+    };
+    match args.action {
+        CliDeviceAction::Status => {
+            print_device_mode_status(&device_mode_status());
+            Ok(())
+        }
+        CliDeviceAction::Stop => {
+            stop_device_mode().map_err(|err| anyhow::anyhow!("{err}"))?;
+            println!("CableBeam USB device mode stopped.");
+            Ok(())
+        }
+        CliDeviceAction::Start => {
+            let report = start_device_mode(args.udc.as_deref(), mode, args.ip)
+                .map_err(|err| anyhow::anyhow!("{err}"))?;
+            println!("CableBeam USB device mode: ON");
+            println!("  Bound UDC:   {}", report.udc);
+            println!("  Mode:        {}", gadget_mode_label(report.mode));
+            match (&report.interface, report.ip) {
+                (Some(iface), Some(ip)) => {
+                    println!("  Interface:   {iface} = {ip}/16");
+                    println!("Connect the USB-C cable to the other PC now.");
+                    println!("That PC will see a new USB network adapter; CableBeam finds it.");
+                }
+                _ => println!(
+                    "  Gadget is bound. Connect the USB-C cable so the interface comes up."
+                ),
+            }
+            Ok(())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -740,6 +928,26 @@ mod tests {
             parse_target("steamdeck.local:50000").unwrap(),
             ParsedTarget::HostPort("steamdeck.local".to_string(), 50000)
         );
+    }
+
+    #[test]
+    fn parses_multiple_links_and_rejects_usb_mix() {
+        let targets = parse_targets("169.254.10.2, 169.254.20.2,192.168.1.5:47820").unwrap();
+        assert_eq!(targets.len(), 3);
+        assert_eq!(
+            targets[0],
+            ParsedTarget::Tcp(SocketAddr::new(
+                "169.254.10.2".parse().unwrap(),
+                DEFAULT_TRANSFER_PORT
+            ))
+        );
+        assert_eq!(
+            targets[2],
+            ParsedTarget::Tcp("192.168.1.5:47820".parse().unwrap())
+        );
+        assert_eq!(parse_targets("usb://auto").unwrap().len(), 1);
+        assert!(parse_targets("usb://auto,192.168.1.5").is_err());
+        assert!(parse_targets("  ").is_err());
     }
 
     #[test]
