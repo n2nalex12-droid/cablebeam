@@ -19,7 +19,10 @@ use axum::{
 use cablebeam_core::{CompressionMode, TransferConfig, TransferProgress, TransferState, DEFAULT_CHUNK_SIZE};
 use cablebeam_transport::{
     discovery::{DiscoveryConfig, DiscoveryService, DEFAULT_DISCOVERY_PORT, DEFAULT_TRANSFER_PORT},
-    net::{send_over_tcp_with_cancel, send_over_usb_bridge, ReceiveEvent, ReceiveServer},
+    net::{
+        send_over_links_with_cancel, send_over_usb_bridge, ReceiveEvent, ReceiveServer,
+    },
+    estimate_link_for_peer, PeerLink,
 };
 use cablebeam_usb::{
     doctor::{run_doctor, LinkKind, ReadinessStatus},
@@ -35,7 +38,7 @@ use tower_http::cors::CorsLayer;
 use tracing::{info, warn};
 
 use crate::{
-    cli::{default_device_name, default_receive_dir, generate_random_pin, parse_target, validate_pin, ParsedTarget, UiArgs},
+    cli::{default_device_name, default_receive_dir, generate_random_pin, parse_targets, validate_pin, ParsedTarget, UiArgs},
     fs_browser,
 };
 
@@ -462,10 +465,19 @@ async fn api_send(State(state): State<AppState>, Json(req): Json<SendRequest>) -
         Err(err) => return api_err(StatusCode::BAD_REQUEST, err.to_string()),
     };
 
-    let parsed_target = match parse_target(&req.target) {
+    let parsed_targets = match parse_targets(&req.target) {
         Ok(t) => t,
         Err(err) => return api_err(StatusCode::BAD_REQUEST, err.to_string()),
     };
+    let usb_target = parsed_targets.iter().find_map(|t| match t {
+        ParsedTarget::Usb { vid, pid } => Some((*vid, *pid)),
+        _ => None,
+    });
+    let network_targets: Vec<ParsedTarget> = parsed_targets
+        .iter()
+        .filter(|t| !matches!(t, ParsedTarget::Usb { .. }))
+        .cloned()
+        .collect();
 
     let mut path_bufs = Vec::with_capacity(req.paths.len());
     for p in &req.paths {
@@ -499,10 +511,15 @@ async fn api_send(State(state): State<AppState>, Json(req): Json<SendRequest>) -
         ..TransferConfig::default()
     };
 
-    let link_kind = match &parsed_target {
-        ParsedTarget::Usb { .. } => LinkKind::UsbBridge,
-        ParsedTarget::Tcp(addr) => infer_link_kind_for_target(&state, addr.ip()),
-        ParsedTarget::HostPort(_, _) => LinkKind::LanWifi,
+    let link_kind = if usb_target.is_some() {
+        LinkKind::UsbBridge
+    } else if let Some(first) = network_targets.first() {
+        match first {
+            ParsedTarget::Tcp(addr) => infer_link_kind_for_target(&state, addr.ip()),
+            _ => LinkKind::LanWifi,
+        }
+    } else {
+        LinkKind::UsbBridge
     };
 
     let peer_name = infer_peer_name(&state, &req.target);
@@ -563,55 +580,34 @@ async fn api_send(State(state): State<AppState>, Json(req): Json<SendRequest>) -
     let device_name = state.device_name.clone();
 
     let handle = tokio::spawn(async move {
-        let outcome = match parsed_target {
-            ParsedTarget::Usb { vid, pid } => {
-                send_over_usb_bridge(
-                    vid,
-                    pid,
-                    &path_bufs,
-                    &pin,
-                    &device_name,
-                    config,
-                    Some(prog_tx),
-                )
-                .await
-            }
-            ParsedTarget::Tcp(addr) => {
-                send_over_tcp_with_cancel(
-                    addr,
-                    &path_bufs,
-                    &pin,
-                    &device_name,
-                    config,
-                    Some(prog_tx),
-                    Some(cancel_rx),
-                )
-                .await
-            }
-            ParsedTarget::HostPort(host, port) => {
-                match tokio::net::lookup_host((host.as_str(), port)).await {
-                    Ok(mut addrs) => match addrs.next() {
-                        Some(addr) => {
-                            send_over_tcp_with_cancel(
-                                addr,
-                                &path_bufs,
-                                &pin,
-                                &device_name,
-                                config,
-                                Some(prog_tx),
-                                Some(cancel_rx),
-                            )
-                            .await
-                        }
-                        None => Err(cablebeam_transport::TransportError::Io(
-                            std::io::Error::new(
-                                std::io::ErrorKind::NotFound,
-                                format!("no IP addresses resolved for {host}:{port}"),
-                            ),
-                        )),
-                    },
-                    Err(e) => Err(cablebeam_transport::TransportError::Io(e)),
+        let outcome = if let Some((vid, pid)) = usb_target {
+            send_over_usb_bridge(
+                vid,
+                pid,
+                &path_bufs,
+                &pin,
+                &device_name,
+                config,
+                Some(prog_tx),
+            )
+            .await
+        } else {
+            match resolve_send_links(&run_state, &network_targets).await {
+                Ok(links) => {
+                    send_over_links_with_cancel(
+                        &links,
+                        &path_bufs,
+                        &pin,
+                        &device_name,
+                        config,
+                        Some(prog_tx),
+                        Some(cancel_rx),
+                    )
+                    .await
                 }
+                Err(msg) => Err(cablebeam_transport::TransportError::Io(
+                    std::io::Error::new(std::io::ErrorKind::InvalidInput, msg),
+                )),
             }
         };
 
@@ -1141,14 +1137,75 @@ fn infer_link_kind_for_target(state: &AppState, ip: IpAddr) -> LinkKind {
 }
 
 fn infer_peer_name(state: &AppState, target: &str) -> Option<String> {
-    if let Ok(ParsedTarget::Tcp(addr)) = parse_target(target) {
-        if let Some(disc) = &state.discovery {
-            if let Some(peer) = disc.list_peers().into_iter().find(|p| p.ip == addr.ip()) {
-                return Some(peer.device_name);
+    let targets = parse_targets(target).ok()?;
+    if let Some(disc) = &state.discovery {
+        let peers = disc.list_peers();
+        for t in targets {
+            if let ParsedTarget::Tcp(addr) = t {
+                if let Some(peer) = peers.iter().find(|p| p.ip == addr.ip()) {
+                    return Some(peer.device_name.clone());
+                }
             }
         }
     }
     None
+}
+
+/// Turn send targets into the list of links to use.
+///
+/// If a target IP belongs to a discovered peer, every discovered link for that
+/// same peer (USB4/Thunderbolt, USB gadget, USB-to-Ethernet, LAN/Wi-Fi) is
+/// added, so one send uses all cables at the same time.
+async fn resolve_send_links(
+    state: &AppState,
+    targets: &[ParsedTarget],
+) -> std::result::Result<Vec<PeerLink>, String> {
+    let discovered = state
+        .discovery
+        .as_ref()
+        .map(|d| d.list_peers())
+        .unwrap_or_default();
+    let local_links = tokio::task::spawn_blocking(run_doctor)
+        .await
+        .map(|r| r.network_links)
+        .unwrap_or_default();
+
+    let mut links = Vec::new();
+    for target in targets {
+        match target {
+            ParsedTarget::Tcp(addr) => {
+                if let Some(peer) = discovered.iter().find(|p| p.ip == addr.ip()) {
+                    for p in discovered.iter().filter(|p| p.peer_id == peer.peer_id) {
+                        links.push(PeerLink::new(
+                            SocketAddr::new(p.ip, addr.port()),
+                            p.theoretical_mbps.min(u64::from(u32::MAX)) as u32,
+                            format!("{} ({})", p.interface_name, p.link_kind),
+                        ));
+                    }
+                    continue;
+                }
+                let est = estimate_link_for_peer(addr.ip(), &local_links);
+                links.push(PeerLink::new(*addr, est.speed_mbps, est.label));
+            }
+            ParsedTarget::HostPort(host, port) => {
+                let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), *port))
+                    .await
+                    .map_err(|e| format!("failed to resolve {host}:{port}: {e}"))?
+                    .collect();
+                if addrs.is_empty() {
+                    return Err(format!("no IP addresses resolved for {host}:{port}"));
+                }
+                for addr in addrs {
+                    let est = estimate_link_for_peer(addr.ip(), &local_links);
+                    links.push(PeerLink::new(addr, est.speed_mbps, est.label));
+                }
+            }
+            ParsedTarget::Usb { .. } => {
+                return Err("usb:// target cannot be mixed with network targets".to_string());
+            }
+        }
+    }
+    Ok(links)
 }
 
 #[cfg(test)]
