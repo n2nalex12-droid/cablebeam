@@ -13,6 +13,7 @@ Cross-platform (**Windows & Linux**) high-speed direct PC-to-PC transfer tool bu
   - **Exact-Chunk Resume**: 4 MiB chunks verified with **BLAKE3**. If a cable disconnects mid-transfer, reconnecting automatically skips verified chunks and resumes cleanly.
   - **Adaptive Zstd Compression**: Samples the first 64 KiB of each file and automatically bypasses compression on already-compressed packs (`.rpf`, `.zip`, `.pak`, `.mp4`), saturating link bandwidth without CPU bottlenecks.
   - **Parallel Multi-Stream TLS 1.3**: Encrypts traffic with ephemeral TLS 1.3 + mutual **6-digit PIN** challenge-response (PIN is never transmitted in plaintext).
+  - **Parallel Multi-Link Transfer (Multipath Scheduler)**: When the same PC is reachable over several links at once (USB4/Thunderbolt, USB gadget, USB-to-Ethernet, LAN/Wi-Fi), one transfer uses all of them together. Data streams are shared by link speed, and a dead link fails over to the others. On the Web UI, type the peer IP once: every discovered link for that peer is used automatically.
 - **Single Self-Contained Binary + Offline Web UI**:
   - Works with zero external runtime dependencies on both Windows and Linux.
 
@@ -84,7 +85,12 @@ It opens a local dashboard (`http://127.0.0.1:47822`) with:
 
 # Or over a USB Bridge cable:
 ./cablebeam-linux-x86_64 send "D:\Games\Red Dead Redemption 2" --to usb://auto --pin 482910
+
+# Or over several links to the same PC at once (comma-separated, 4 links = 4 cables):
+./cablebeam-linux-x86_64 send "D:\Games\Red Dead Redemption 2" --to "169.254.10.2,169.254.20.2,169.254.30.2,192.168.1.5:47820" --pin 482910 --streams 8
 ```
+
+> A raw `usb://` bridge target cannot be mixed with network targets in the same send. Use either the bridge alone or network links.
 
 ---
 
@@ -94,7 +100,15 @@ It opens a local dashboard (`http://127.0.0.1:47822`) with:
   ./cablebeam-linux-x86_64 setup-udev | sudo tee /etc/udev/rules.d/99-cablebeam.rules
   sudo udevadm control --reload-rules && sudo udevadm trigger
   ```
-- **USB Gadget mode (on Linux PCs/handhelds with a UDC controller)**:
+- **USB Device mode (make the PC look like a USB network adapter, like a phone)**:
+  On a Linux PC with a USB Device Controller (UDC):
+  ```bash
+  sudo ./cablebeam-linux-x86_64 device-mode --action start
+  # or start it together with the receiver:
+  sudo ./cablebeam-linux-x86_64 receive --device-mode --pin 482910
+  ```
+  The PC gets a `usb0` interface with a `169.254.x.y` address. Connect the USB-C cable to the other PC. That PC sees a new USB network adapter, and CableBeam discovery finds it. Check or stop it with `device-mode --action status` / `--action stop`.
+- **Printer script only (older way, optional)**:
   ```bash
   ./cablebeam-linux-x86_64 setup-gadget --mode ncm > cablebeam-gadget.sh
   chmod +x cablebeam-gadget.sh && sudo ./cablebeam-gadget.sh

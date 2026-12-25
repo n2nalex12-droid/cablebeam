@@ -2,6 +2,7 @@
 //! Host-to-Host bridge bulk streaming (`nusb`), and Linux USB Gadget helpers.
 
 pub mod bridge;
+pub mod device_mode;
 pub mod doctor;
 pub mod gadget_linux;
 
@@ -18,6 +19,11 @@ pub use doctor::{
 pub use gadget_linux::{
     generate_gadget_script, generate_gadget_script_for_udc, generate_udev_rules, has_udc_support,
     is_configfs_gadget_mounted, list_udc_controllers, GadgetMode, UdcDeviceInfo,
+};
+pub use device_mode::{
+    configure_interface, derive_link_local_ip, device_mode_status, gadget_root, gadget_status_at,
+    start_device_mode, start_gadget_at, stop_device_mode, stop_gadget_at, DeviceModeError,
+    DeviceModeReport, GadgetStatus, GADGET_HOST_ADDR, GADGET_PREFIX_LEN,
 };
 
 #[cfg(test)]

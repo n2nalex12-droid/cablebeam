@@ -7,8 +7,8 @@ use clap::Parser;
 use tracing_subscriber::EnvFilter;
 
 use crate::cli::{
-    run_doctor_cmd, run_receive, run_send, run_setup_gadget, run_setup_udev, Cli, Commands,
-    UiArgs,
+    run_device_mode_cmd, run_doctor_cmd, run_receive, run_send, run_setup_gadget, run_setup_udev,
+    Cli, Commands, UiArgs,
 };
 
 #[tokio::main]
@@ -36,5 +36,6 @@ async fn main() -> Result<()> {
             run_setup_gadget(args);
             Ok(())
         }
+        Some(Commands::DeviceMode(args)) => run_device_mode_cmd(args),
     }
 }
