@@ -15,6 +15,10 @@ use cablebeam_core::{
 };
 use cablebeam_usb::bridge::{BridgeError, UsbBulkConfig, UsbBulkStream};
 use rand::RngCore;
+
+use crate::multipath::{
+    connection_order, dedupe_links, plan_streams, stream_addrs, PeerLink,
+};
 use rustls::{
     client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
     crypto::{verify_tls12_signature, verify_tls13_signature, WebPkiSupportedAlgorithms},
@@ -255,6 +259,79 @@ async fn connect_tls_stream(
         .map_err(|e| TransportError::Tls(format!("TLS handshake failed: {e}")))
 }
 
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Connect to one link with a timeout so a dead link cannot stall the transfer.
+async fn connect_tls_with_timeout(
+    addr: SocketAddr,
+    client_cfg: Arc<rustls::ClientConfig>,
+) -> Result<tokio_rustls::client::TlsStream<TcpStream>> {
+    tokio::time::timeout(CONNECT_TIMEOUT, connect_tls_stream(addr, client_cfg))
+        .await
+        .map_err(|_| TransportError::Timeout(format!("connect to {addr} timed out")))?
+}
+
+/// Try links from fastest to slowest until one accepts the connection.
+async fn connect_any_link(
+    order: &[PeerLink],
+    client_cfg: &Arc<rustls::ClientConfig>,
+) -> Result<tokio_rustls::client::TlsStream<TcpStream>> {
+    let mut last_err: Option<TransportError> = None;
+    for link in order {
+        match connect_tls_with_timeout(link.addr, Arc::clone(client_cfg)).await {
+            Ok(stream) => {
+                info!(addr = %link.addr, label = %link.label, "connected control stream");
+                return Ok(stream);
+            }
+            Err(err) => {
+                warn!(addr = %link.addr, label = %link.label, %err, "link unavailable for control stream, trying next link");
+                last_err = Some(err);
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| {
+        TransportError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "no target links to send to",
+        ))
+    }))
+}
+
+/// Connect a data stream to its planned link, then fail over to the other links
+/// (fastest first) if that link is down.
+async fn connect_with_failover(
+    order: &[PeerLink],
+    preferred: SocketAddr,
+    client_cfg: Arc<rustls::ClientConfig>,
+) -> Result<tokio_rustls::client::TlsStream<TcpStream>> {
+    let start = order
+        .iter()
+        .position(|link| link.addr == preferred)
+        .unwrap_or(0);
+    let mut last_err: Option<TransportError> = None;
+    for step in 0..order.len() {
+        let link = &order[(start + step) % order.len()];
+        match connect_tls_with_timeout(link.addr, Arc::clone(&client_cfg)).await {
+            Ok(stream) => {
+                if step > 0 {
+                    info!(addr = %link.addr, label = %link.label, "data stream failed over to backup link");
+                }
+                return Ok(stream);
+            }
+            Err(err) => {
+                warn!(addr = %link.addr, label = %link.label, %err, "data stream link failed, trying backup link");
+                last_err = Some(err);
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| {
+        TransportError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "no reachable target links",
+        ))
+    }))
+}
+
 fn spawn_progress_forwarder(
     mut rx: watch::Receiver<TransferProgress>,
     tx_opt: Option<watch::Sender<Option<TransferProgress>>>,
@@ -293,7 +370,57 @@ pub async fn send_over_tcp_with_cancel(
     progress_tx: Option<watch::Sender<Option<TransferProgress>>>,
     cancel_rx: Option<watch::Receiver<bool>>,
 ) -> Result<TransferProgress> {
+    let links = [PeerLink::from_addr(addr)];
+    send_over_links_with_cancel(
+        &links,
+        paths,
+        pin,
+        device_name,
+        config,
+        progress_tx,
+        cancel_rx,
+    )
+    .await
+}
+
+/// Send files/folders to a peer over TLS 1.3 using every link in `links` at the
+/// same time (multipath scheduler).
+pub async fn send_over_links(
+    links: &[PeerLink],
+    paths: &[PathBuf],
+    pin: &str,
+    device_name: &str,
+    config: TransferConfig,
+    progress_tx: Option<watch::Sender<Option<TransferProgress>>>,
+) -> Result<TransferProgress> {
+    send_over_links_with_cancel(links, paths, pin, device_name, config, progress_tx, None).await
+}
+
+/// Multipath send with optional cancellation signal.
+///
+/// The control stream goes to the fastest reachable link. Data streams are
+/// shared across all links using [`plan_streams`]; each stream pulls chunks from
+/// the same queue, so all links carry data in parallel. If a link cannot
+/// connect, its streams fail over to the other links.
+pub async fn send_over_links_with_cancel(
+    links: &[PeerLink],
+    paths: &[PathBuf],
+    pin: &str,
+    device_name: &str,
+    config: TransferConfig,
+    progress_tx: Option<watch::Sender<Option<TransferProgress>>>,
+    cancel_rx: Option<watch::Receiver<bool>>,
+) -> Result<TransferProgress> {
     config.validate()?;
+
+    let unique_links = dedupe_links(links);
+    if unique_links.is_empty() {
+        return Err(TransportError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "no target links to send to",
+        )));
+    }
+    let link_order = connection_order(&unique_links);
 
     let paths_owned = paths.to_vec();
     let chunk_size = config.chunk_size;
@@ -332,8 +459,8 @@ pub async fn send_over_tcp_with_cancel(
     let mut session_token = [0u8; 16];
     rand::thread_rng().fill_bytes(&mut session_token);
 
-    // 1. Control stream (stream_id = 0)
-    let mut control_stream = connect_tls_stream(addr, Arc::clone(&client_cfg)).await?;
+    // 1. Control stream (stream_id = 0) on the fastest reachable link
+    let mut control_stream = connect_any_link(&link_order, &client_cfg).await?;
     TransportStreamHeader::new(session_token, 0)
         .write_to(&mut control_stream)
         .await?;
@@ -342,14 +469,35 @@ pub async fn send_over_tcp_with_cancel(
     debug!(peer = %peer_info.device_name, os = %peer_info.os, "authenticated with receiver");
     session.negotiate_offer(&mut control_stream).await?;
 
-    // 2. Parallel data streams (stream_id = 1..=max_streams) using JoinSet so drop aborts children
-    let num_streams = config.max_streams.max(1).min(u16::MAX as usize) as u16;
+    // 2. Multipath plan: give every link a share of the parallel data streams
+    let num_streams = config.max_streams.max(1).min(u16::MAX as usize);
+    let plan = plan_streams(&unique_links, num_streams);
+    let stream_addrs = stream_addrs(&plan);
+    info!(
+        links = plan.len(),
+        streams = stream_addrs.len(),
+        "multipath scheduler plan"
+    );
+    for assignment in &plan {
+        info!(
+            addr = %assignment.link.addr,
+            label = %assignment.link.label,
+            speed_mbps = assignment.link.speed_mbps,
+            streams = assignment.streams,
+            "data link"
+        );
+    }
+
+    // JoinSet so drop aborts children; each stream pulls chunks from the shared queue.
     let mut data_set = tokio::task::JoinSet::new();
-    for stream_id in 1..=num_streams {
+    for (idx, addr) in stream_addrs.iter().enumerate() {
+        let stream_id = (idx as u16) + 1;
         let sess = Arc::clone(&session);
         let cfg = Arc::clone(&client_cfg);
+        let order = link_order.clone();
+        let preferred = *addr;
         data_set.spawn(async move {
-            let mut stream = connect_tls_stream(addr, cfg).await?;
+            let mut stream = connect_with_failover(&order, preferred, cfg).await?;
             TransportStreamHeader::new(session_token, stream_id)
                 .write_to(&mut stream)
                 .await?;
