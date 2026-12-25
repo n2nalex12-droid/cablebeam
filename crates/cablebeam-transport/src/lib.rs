@@ -2,6 +2,7 @@
 //! and USB Host-to-Host bulk transfer adapters for CableBeam.
 
 pub mod discovery;
+pub mod multipath;
 pub mod net;
 
 pub use discovery::{
@@ -12,9 +13,13 @@ pub use discovery::{
 };
 pub use net::{
     build_ephemeral_client_config, build_ephemeral_server_config, receive_over_usb_bridge,
-    send_over_tcp, send_over_tcp_with_cancel, send_over_usb_bridge, tune_tcp_stream, ReceiveEvent,
-    ReceiveServer, Result, TransportError, TransportStreamHeader, DEFAULT_SOCKET_BUFFER_SIZE,
-    STREAM_PREAMBLE_LEN, STREAM_PREAMBLE_MAGIC,
+    send_over_links, send_over_links_with_cancel, send_over_tcp, send_over_tcp_with_cancel,
+    send_over_usb_bridge, tune_tcp_stream, ReceiveEvent, ReceiveServer, Result, TransportError,
+    TransportStreamHeader, DEFAULT_SOCKET_BUFFER_SIZE, STREAM_PREAMBLE_LEN, STREAM_PREAMBLE_MAGIC,
+};
+pub use multipath::{
+    connection_order, dedupe_links, estimate_link_for_peer, plan_streams, stream_addrs,
+    LinkEstimate, PeerLink, StreamAssignment,
 };
 
 #[cfg(test)]
@@ -375,5 +380,66 @@ mod tests {
             payload
         );
         assert!(!dst_dir.path().join(".cablebeam").exists());
+    }
+
+    #[tokio::test]
+    async fn multipath_send_uses_several_links_at_once() {
+        let src_dir = TempDir::new().unwrap();
+        let dst_dir = TempDir::new().unwrap();
+        let file = src_dir.path().join("multi_link.bin");
+        let payload: Vec<u8> = (0..131_072)
+            .map(|i| ((i * 47 + 11) % 251) as u8)
+            .collect();
+        fs::write(&file, &payload).unwrap();
+
+        let cfg = TransferConfig {
+            chunk_size: 4096,
+            max_streams: 6,
+            compression: CompressionMode::Auto,
+            zstd_level: 3,
+            verify_full_file_hash: true,
+        };
+
+        // One receiver on all interfaces: 127.0.0.1 and 127.0.0.2 both reach it.
+        let server = Arc::new(
+            ReceiveServer::bind(
+                SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0)),
+                dst_dir.path().to_path_buf(),
+                "771122".to_string(),
+                "receiver".to_string(),
+                cfg.clone(),
+            )
+            .await
+            .unwrap(),
+        );
+        let port = server.local_addr().port();
+        let srv_clone = Arc::clone(&server);
+        let recv_task = tokio::spawn(async move { srv_clone.accept_one(|_, _, _, _| Ok(())).await });
+
+        let links = vec![
+            PeerLink::new(
+                SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(127, 0, 0, 1), port)),
+                1_000,
+                "link-a",
+            ),
+            PeerLink::new(
+                SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(127, 0, 0, 2), port)),
+                1_000,
+                "link-b",
+            ),
+        ];
+
+        let send_prog = send_over_links(&links, &[file], "771122", "sender", cfg, None)
+            .await
+            .expect("multipath send should succeed");
+        let recv_prog = recv_task
+            .await
+            .expect("recv task join")
+            .expect("multipath recv should succeed");
+
+        assert_eq!(send_prog.state, TransferState::Completed);
+        assert_eq!(recv_prog.state, TransferState::Completed);
+        assert_eq!(recv_prog.bytes_transferred, payload.len() as u64);
+        assert_eq!(fs::read(dst_dir.path().join("multi_link.bin")).unwrap(), payload);
     }
 }
